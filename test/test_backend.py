@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
 import backend.db
@@ -1213,6 +1214,7 @@ class BackendApiTests(unittest.TestCase):
         article = {
             "title": "CSDN draft",
             "content_md": "Draft body",
+            "cover_url": "D:/covers/draft.png",
             "platform_accounts": {"csdn": 2},
         }
         with (
@@ -1243,7 +1245,11 @@ class BackendApiTests(unittest.TestCase):
         )
         close_draft_prompt.assert_called_once_with(page)
         close_ai.assert_called_once_with(page)
-        prepare_editor.assert_called_once_with(page, "Draft body")
+        prepare_editor.assert_called_once_with(
+            page,
+            "Draft body",
+            "D:/covers/draft.png",
+        )
         wait_saved.assert_called_once_with(page)
         page.wait_for_timeout.assert_called_once_with(3000)
         self.assertEqual(result["status"], "drafted")
@@ -1275,12 +1281,12 @@ class BackendApiTests(unittest.TestCase):
             patch("backend.platforms.csdn._close_recent_draft_prompt"),
             patch("backend.platforms.csdn._close_ai_assistant"),
             patch("backend.platforms.csdn.replace_text"),
-            patch("backend.platforms.csdn._prepare_editor_html"),
+            patch("backend.platforms.csdn._prepare_editor_html") as prepare_editor,
             patch("backend.platforms.csdn._fill_publish_tags") as fill_tags,
             patch("backend.platforms.csdn._publish_blog") as publish_blog,
         ):
             result = CsdnPublisher({}).publish(article, action="publish")
-
+        prepare_editor.assert_called_once_with(page, "Publish body", "")
         fill_tags.assert_called_once_with(page, ["Python", "自动化"])
         publish_blog.assert_called_once_with(page)
         page.wait_for_timeout.assert_called_once_with(3000)
@@ -1349,6 +1355,42 @@ class BackendApiTests(unittest.TestCase):
         missing = (Path(tempfile.gettempdir()) / "missing-csdn-image.png").as_posix()
         with self.assertRaisesRegex(ValueError, "本地配图不存在"):
             _prepare_editor_html(Mock(), f"![missing]({missing})")
+
+    def test_csdn_uses_cover_as_first_article_image(self):
+        from backend.platforms.csdn import _prepare_editor_html
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cover = Path(temp_dir) / "cover.png"
+            body = Path(temp_dir) / "body.png"
+            cover.write_bytes(b"cover")
+            body.write_bytes(b"body")
+            page = Mock()
+            with (
+                patch(
+                    "backend.platforms.csdn._set_editor_html"
+                ) as set_editor,
+                patch(
+                    "backend.platforms.csdn._upload_csdn_image",
+                    side_effect=[
+                        "https://img-blog.csdnimg.cn/cover.png",
+                        "https://img-blog.csdnimg.cn/body.png",
+                    ],
+                ) as upload_image,
+            ):
+                final_html = _prepare_editor_html(
+                    page,
+                    f"正文\n\n![正文图片]({body.as_posix()})",
+                    cover,
+                )
+
+        images = BeautifulSoup(final_html, "html.parser").find_all("img")
+        self.assertEqual(images[0]["src"], "https://img-blog.csdnimg.cn/cover.png")
+        self.assertEqual(images[1]["src"], "https://img-blog.csdnimg.cn/body.png")
+        self.assertEqual(
+            [call.args[1] for call in upload_image.call_args_list],
+            [cover.resolve(), body.resolve()],
+        )
+        self.assertNotIn("<img", set_editor.call_args_list[0].args[1])
 
     def test_csdn_closes_visible_ai_assistant(self):
         from backend.platforms.csdn import (
@@ -2376,8 +2418,9 @@ class BackendApiTests(unittest.TestCase):
         )
         cover_plan = generate_images.call_args.args[0][0]
         self.assertEqual(cover_plan["cover_text"], "本地AI工作流")
-        self.assertIn("必须且只能出现一次", cover_plan["prompt"])
-        self.assertIn("本地AI工作流", cover_plan["prompt"])
+        self.assertIn("不要生成任何可读文字", cover_plan["prompt"])
+        self.assertIn("程序会在底图完成后逐字叠加", cover_plan["prompt"])
+        self.assertNotIn("本地AI工作流", cover_plan["prompt"])
 
     def test_ai_enrichment_rejects_duplicate_article_task(self):
         from backend import services
@@ -2554,6 +2597,15 @@ class BackendApiTests(unittest.TestCase):
         )
         self.assertEqual(result["tags"], ["A", "B", "C", "D", "E"])
         self.assertEqual(result["cover_title"], "精准封面标题")
+        complete_title = "DeepSeek V4 Pro 正式版已经上线并完成首轮实测"
+        complete = AIContentService._validate_result(
+            {
+                "recommended_title": "推荐标题",
+                "tags": ["AI"],
+                "cover_title": complete_title,
+            }
+        )
+        self.assertEqual(complete["cover_title"], complete_title)
         with self.assertRaisesRegex(RuntimeError, "未生成有效标签"):
             AIContentService._validate_result(
                 {
@@ -2834,6 +2886,7 @@ class BackendApiTests(unittest.TestCase):
         ).json()
         client = Mock()
         client.session = Mock()
+        client.resolve_markdown_attachments.return_value = f"![正文]({body_url})"
         cover_response = Mock()
         cover_response.iter_content.return_value = [
             b"\x89PNG\r\n\x1a\ncover"
@@ -2855,6 +2908,9 @@ class BackendApiTests(unittest.TestCase):
         self.assertTrue(Path(localized["cover_url"]).is_file())
         self.assertIn(body_url, localized["content_md"])
         self.assertNotIn("secret", result["errors"][0]["url"])
+        client.resolve_markdown_attachments.assert_called_once_with(
+            f"![正文]({body_url})"
+        )
 
     def test_notion_sync_generates_missing_image_cover_from_content(self):
         page = {
@@ -3935,7 +3991,9 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(cover["content_kind"], "wechat_cover")
         self.assertIn("900×383", cover["prompt"])
         self.assertIn("低价 AI 渠道", cover["prompt"])
-        self.assertIn("安全选择AI渠道", cover["prompt"])
+        self.assertNotIn("安全选择AI渠道", cover["prompt"])
+        self.assertIn("不要生成任何可读文字", cover["prompt"])
+        self.assertIn("程序会在底图完成后逐字叠加", cover["prompt"])
         self.assertEqual(cover["cover_text"], "安全选择AI渠道")
         self.assertNotIn("<!-- image:1 -->", prepared["content_md"])
         self.assertIn("<!-- image:2 -->", prepared["content_md"])
@@ -3944,7 +4002,7 @@ class BackendApiTests(unittest.TestCase):
     def test_ai_image_service_normalizes_wechat_cover(self):
         from io import BytesIO
 
-        from PIL import Image
+        from PIL import Image, ImageDraw
 
         from backend.ai_generation import AIImageService
 
@@ -3982,14 +4040,27 @@ class BackendApiTests(unittest.TestCase):
                     "alt": "公众号封面",
                     "prompt": "中央主体的公众号横向封面",
                     "content_kind": "wechat_cover",
+                    "cover_text": "深度求索第四代 专业版实测",
                 }]
             )[0]
 
         self.assertEqual(post.call_args.kwargs["json"]["size"], "1536x1024")
         self.assertEqual((generated["width"], generated["height"]), (900, 383))
+        self.assertEqual(generated["cover_text"], "深度求索第四代 专业版实测")
         path = Path(generated["path"])
         with Image.open(path) as image:
             self.assertEqual(image.size, (900, 383))
+            self.assertEqual(image.convert("RGB").getpixel((10, 10)), (8, 15, 24))
+            self.assertGreater(len(image.convert("RGB").getcolors(900 * 383)), 3)
+
+        canvas = Image.new("RGB", (900, 383), "white")
+        draw = ImageDraw.Draw(canvas)
+        _, lines, _, _, _ = service._cover_text_layout(
+            draw,
+            "深度求索第四代 专业版实测",
+        )
+        self.assertEqual(lines, ["深度求索第四代", "专业版实测"])
+
     def test_ai_image_service_writes_valid_base64_image(self):
         from backend.ai_generation import AIImageService
 

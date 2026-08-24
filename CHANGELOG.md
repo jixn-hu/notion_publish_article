@@ -2,6 +2,26 @@
 
 本项目采用[语义化版本](https://semver.org/lang/zh-CN/)。版本号同时显示在前端“关于”页面和 FastAPI 接口文档中。
 
+## [1.0.5] - 2026-08-15
+
+### 优化
+
+- 账号管理改为按平台分区展示，同平台账号集中排列，并增加平台图标、账号数量、可用数量和待处理数量，方便快速区分和管理多个渠道账号。
+- 平台分区和账号卡片针对窄屏重新排版，移动端保持状态与操作信息清晰可读。
+
+### 修复
+
+- CSDN 保存草稿和直接发布时会优先上传稿件封面并作为正文首图，供平台生成文章列表封面；复用正文图片上传与等待机制，不再依赖页面上不存在的独立封面区域。
+- Notion 官方 Markdown 中的 `file://` 内部附件会通过对应 Block 解析成临时下载地址并保存到本地；已有稿件执行图片本地化时也会修复，避免公众号和 CSDN 发布时报本地配图不存在。
+
+## [1.0.4] - 2026-08-14
+
+### 修复
+
+- 文章封面改为 AI 生成无字底图后由程序完整排版标题，左侧标题区会遮盖模型可能生成的残字，避免漏字、错字、重复文字和只显示半句话。
+- 封面短标题不再静默截断，AI 会保留核心对象以及关键动作、结论或利益点；排版会自动缩放并支持最多四行，无法完整容纳时明确报错。
+- 封面生成记录保存实际 `cover_text`，重新生成时继续使用相同完整文案；补充 Windows、macOS 和 Linux 中文字体查找。
+
 ## [1.0.3] - 2026-08-12
 
 ### 修复
@@ -34,7 +54,9 @@
 
 - 墨流首个公开版本，提供内容、素材、资讯、账号、Notion 同步、AI 创作和多平台发布的本地工作台。
 
-[1.0.3]: https://github.com/jixn-hu/notion_publish_article/compare/7e95176...main
+[1.0.5]: https://github.com/jixn-hu/notion_publish_article/compare/587e847...main
+[1.0.4]: https://github.com/jixn-hu/notion_publish_article/compare/587e847...main
+[1.0.3]: https://github.com/jixn-hu/notion_publish_article/compare/7e95176...587e847
 [1.0.2]: https://github.com/jixn-hu/notion_publish_article/compare/7c56678...7e95176
 [1.0.1]: https://github.com/jixn-hu/notion_publish_article/compare/9efb9f1...7c56678
 [1.0.0]: https://github.com/jixn-hu/notion_publish_article/commit/9efb9f1

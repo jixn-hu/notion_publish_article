@@ -3501,11 +3501,7 @@ select:focus-visible {
 }
 
 .account-sheet {
-  padding: 25px;
-  background: rgba(255, 255, 255, 0.82);
-  border: 1px solid rgba(29, 29, 31, 0.08);
-  border-radius: 20px;
-  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.06);
+  padding: 25px 2px;
 }
 
 .account-sheet > header {
@@ -3524,6 +3520,78 @@ select:focus-visible {
 
 .account-sheet > header small {
   color: #86868b;
+}
+
+.account-platform-groups {
+  display: grid;
+  gap: 30px;
+}
+
+.account-platform-group {
+  --account-accent: #6e6e73;
+  min-width: 0;
+}
+
+.account-platform-group + .account-platform-group {
+  padding-top: 28px;
+  border-top: 1px solid rgba(29, 29, 31, 0.1);
+}
+
+.account-platform-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+
+.account-platform-identity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.account-platform-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  place-items: center;
+  color: #fff;
+  background: var(--account-accent);
+  border-radius: 8px;
+  box-shadow: 0 7px 18px color-mix(in srgb, var(--account-accent) 18%, transparent);
+}
+
+.account-platform-identity h4 {
+  margin: 0 0 3px;
+  font-size: 17px;
+  line-height: 1.25;
+}
+
+.account-platform-identity small {
+  display: block;
+  color: #86868b;
+}
+
+.account-platform-summary {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 15px;
+  font-size: 10px;
+  color: #86868b;
+}
+
+.account-platform-summary span {
+  white-space: nowrap;
+}
+
+.account-platform-summary b {
+  margin-right: 3px;
+  font-size: 15px;
+  color: #1d1d1f;
 }
 
 .account-grid {
@@ -3564,31 +3632,37 @@ select:focus-visible {
   transform: translateY(-1px);
 }
 
+.account-platform-group.wechat,
 .account-card.wechat,
 .account-avatar.wechat {
   --account-accent: #168653;
 }
 
+.account-platform-group.csdn,
 .account-card.csdn,
 .account-avatar.csdn {
   --account-accent: #c7362f;
 }
 
+.account-platform-group.douyin,
 .account-card.douyin,
 .account-avatar.douyin {
   --account-accent: #161823;
 }
 
+.account-platform-group.channels,
 .account-card.channels,
 .account-avatar.channels {
   --account-accent: #0f9d58;
 }
 
+.account-platform-group.bilibili,
 .account-card.bilibili,
 .account-avatar.bilibili {
   --account-accent: #e85b86;
 }
 
+.account-platform-group.xiaohongshu,
 .account-card.xiaohongshu,
 .account-avatar.xiaohongshu {
   --account-accent: #d70015;
@@ -4103,7 +4177,21 @@ select:focus-visible {
   }
 
   .account-sheet {
-    padding: 18px;
+    padding: 18px 0;
+  }
+
+  .account-sheet > header,
+  .account-platform-header {
+    align-items: flex-start;
+  }
+
+  .account-platform-header {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .account-platform-summary {
+    padding-left: 54px;
   }
 
   .account-card {

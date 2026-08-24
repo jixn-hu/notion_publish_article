@@ -1,4 +1,6 @@
+import json
 import unittest
+from urllib.parse import quote
 from unittest.mock import Mock, patch
 
 from backend.markdown_utils import normalize_notion_markdown
@@ -62,6 +64,55 @@ class NotionMarkdownTests(unittest.TestCase):
         self.assertIn("| 列名 |", result)
         self.assertIn("\n\n## 后续", result)
         self.assertNotIn("<table", result)
+
+    def test_official_markdown_endpoint_resolves_internal_attachment(self):
+        client = NotionClient("token", "database", data_source_id="source")
+        block_id = "3bfa1fee-c292-8012-a16d-ca2f55b918f9"
+        payload = quote(
+            json.dumps(
+                {
+                    "source": "attachment:file-id:image(1).jpg",
+                    "permissionRecord": {
+                        "table": "block",
+                        "id": block_id,
+                        "spaceId": "space-id",
+                    },
+                },
+                separators=(",", ":"),
+            ),
+            safe="()",
+        )
+        markdown_response = Mock()
+        markdown_response.raise_for_status.return_value = None
+        markdown_response.json.return_value = {
+            "markdown": f"![附件](file://{payload})",
+            "truncated": False,
+        }
+        block_response = Mock()
+        block_response.raise_for_status.return_value = None
+        block_response.json.return_value = {
+            "type": "image",
+            "image": {
+                "type": "file",
+                "file": {"url": "https://files.example.com/image.jpg?token=signed"},
+            },
+        }
+
+        with patch.object(
+            client.session,
+            "request",
+            side_effect=[markdown_response, block_response],
+        ) as request:
+            result = client.get_page_markdown("page-id")
+
+        self.assertEqual(
+            result,
+            "![附件](https://files.example.com/image.jpg?token=signed)",
+        )
+        self.assertIn(
+            f"/blocks/{block_id}",
+            request.call_args_list[1].args[1],
+        )
 
 
 if __name__ == "__main__":

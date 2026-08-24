@@ -4,6 +4,11 @@ import re
 import requests
 
 
+def _clean_cover_title(value):
+    title = " ".join(str(value or "").split())
+    return re.sub(r"[“”\"'《》【】\[\]]+", "", title).strip()
+
+
 class AIContentService:
     def __init__(self, settings):
         self.base_url = settings["ai_base_url"].rstrip("/")
@@ -79,7 +84,7 @@ class AIContentService:
 3. 写一段不超过 120 字的摘要；
 4. 给编辑留下需要人工确认的事项；
 5. 提炼一个公众号封面视觉方案：只描述一个具体主体、一个场景和一个关键动作，必须直接对应文章核心观点，不使用空泛科技意象；
-6. 提炼一个 6-14 个汉字的封面短标题，保留文章核心信息，不使用标点、引号或营销套话；优先用中文与阿拉伯数字，除 AI 外不要使用英文品牌名或模型名。
+6. 提炼一个 8-22 个字符的封面短标题，必须完整保留“核心对象 + 关键动作、结论或利益点”，不得只保留原题前半句或泛化主题；原题中的版本、金额、数量与关键结论不可遗漏。不使用引号或营销套话，必要的英文产品名可以保留；需要两行时，用一个半角空格分隔两个完整语义块，例如“深度求索第四代 专业版实测”。
 
 {self.custom_prompt}
 
@@ -90,7 +95,7 @@ class AIContentService:
   "summary": "摘要",
   "editor_notes": "人工确认事项，没有则为空字符串",
   "cover_brief": "单一、具体、与文章核心观点直接相关的封面主体和场景",
-  "cover_title": "6-14 个汉字的封面短标题"
+  "cover_title": "8-22 个字符、语义完整的封面短标题"
 }}
 
 主稿标题：{article["title"]}
@@ -145,9 +150,9 @@ class AIContentService:
 文章封面规则：
 - image_plan 第 1 项必须专门设计为微信公众号文章封面，position 为 cover，purpose 为“公众号文章封面”。
 - 封面 prompt 只选择一个与文章核心论点直接相关的具体主体、场景和关键动作；不要随机组合通用图标、动物、钱币、沙漏或科技光效。
-- 顶层 cover_title 必须是 6-14 个汉字的封面短标题，准确概括文章核心，不使用标点、引号或营销套话；优先用中文与阿拉伯数字，除 AI 外不要使用英文品牌名或模型名。
-- 封面按 2.35:1 横向头图思考：短标题位于左侧并控制在两行以内，主体位于中间偏右且仍在中央正方形安全区。
-- 图片中只允许准确出现 cover_title，不得增加副标题、英文、数字、Logo 或装饰性文字。
+- 顶层 cover_title 必须是 8-22 个字符、语义完整的封面短标题，保留核心对象以及关键动作、结论或利益点；原题中的版本、金额、数量与关键结论不可遗漏，必要的英文产品名可以保留；需要两行时，用一个半角空格标出两个完整语义块的分界。
+- 封面按 2.35:1 横向头图思考：左侧约 58% 保持干净低细节并完全留空，主体位于中间偏右且仍在中央正方形安全区。
+- 图片模型只生成无字底图，画面中不得出现 cover_title、副标题、英文、数字、Logo 或装饰性文字；系统会在生成后把 cover_title 完整排到左侧。
 - 电脑屏幕、手机、纸张、书页、书封、招牌和背景标识不得承载可读文字；如场景需要这些物体，只能显示空白界面或不可读的抽象线框。
 - 正文中不要为封面放置占位符；其余正文配图从 <!-- image:2 --> 开始对应。
 """.strip()
@@ -186,7 +191,7 @@ class AIContentService:
 只返回合法 JSON 对象，不要代码围栏或解释：
 {{
   "title": "标题",
-  "cover_title": "6-14 个汉字的封面短标题",
+  "cover_title": "8-22 个字符、语义完整的封面短标题",
   "summary": "120 字以内摘要",
   "content_md": "Markdown 正文",
   "tags": ["3-8 个标签"],
@@ -548,11 +553,7 @@ Markdown 正文使用清晰的小标题和列表，不要重复一级标题。
         content_md = str(result.get("content_md") or "").strip()
         if not title or not content_md:
             raise RuntimeError("AI 生成结果缺少标题或正文")
-        cover_title = re.sub(
-            r"[\s“”\"'《》【】\[\]]+",
-            "",
-            str(result.get("cover_title") or ""),
-        ).strip()[:18] or title[:18]
+        cover_title = _clean_cover_title(result.get("cover_title")) or title
 
         tags = result.get("tags") or []
         if not isinstance(tags, list):
@@ -651,9 +652,5 @@ Markdown 正文使用清晰的小标题和列表，不要重复一级标题。
             "summary": str(result.get("summary", "")).strip(),
             "editor_notes": str(result.get("editor_notes", "")).strip(),
             "cover_brief": str(result.get("cover_brief", "")).strip()[:800],
-            "cover_title": re.sub(
-                r"[\s“”\"'《》【】\[\]]+",
-                "",
-                str(result.get("cover_title") or ""),
-            ).strip()[:18],
+            "cover_title": _clean_cover_title(result.get("cover_title")),
         }

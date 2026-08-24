@@ -1,5 +1,18 @@
 import { useEffect, useState } from 'react'
-import { Monitor, RadioTower, Settings2, Trash2, UserRoundCheck, X } from 'lucide-react'
+import {
+  BookHeart,
+  Code2,
+  MessageCircle,
+  Monitor,
+  Music2,
+  RadioTower,
+  Settings2,
+  Trash2,
+  Tv,
+  UserRoundCheck,
+  Video,
+  X
+} from 'lucide-react'
 import { api } from './api'
 
 const STATUS_LABELS = {
@@ -15,12 +28,12 @@ const PROXY_STATUS_LABELS = {
 }
 
 const ACCOUNT_PLATFORMS = {
-  wechat: { label: '公众号', mark: '公' },
-  xiaohongshu: { label: '小红书', mark: '红' },
-  douyin: { label: '抖音', mark: '抖' },
-  channels: { label: '视频号', mark: '视' },
-  bilibili: { label: 'Bilibili', mark: 'B' },
-  csdn: { label: 'CSDN', mark: 'C' }
+  wechat: { label: '公众号', mark: '公', icon: MessageCircle },
+  xiaohongshu: { label: '小红书', mark: '红', icon: BookHeart },
+  douyin: { label: '抖音', mark: '抖', icon: Music2 },
+  channels: { label: '视频号', mark: '视', icon: Video },
+  bilibili: { label: 'Bilibili', mark: 'B', icon: Tv },
+  csdn: { label: 'CSDN', mark: 'C', icon: Code2 }
 }
 
 const PROFILE_ID_LABELS = {
@@ -316,6 +329,20 @@ function Accounts ({ notify, onChanged }) {
     setWechatForm(current => ({ ...current, [key]: value }))
   }
   const settingsAccount = accounts.find(item => item.id === settingsAccountId) || null
+  const accountGroups = Object.entries(
+    accounts.reduce((groups, account) => {
+      if (!groups[account.platform]) groups[account.platform] = []
+      groups[account.platform].push(account)
+      return groups
+    }, {})
+  )
+    .sort(([left], [right]) => {
+      const order = Object.keys(ACCOUNT_PLATFORMS)
+      const leftIndex = order.indexOf(left)
+      const rightIndex = order.indexOf(right)
+      return (leftIndex < 0 ? order.length : leftIndex) -
+        (rightIndex < 0 ? order.length : rightIndex)
+    })
 
   return (
     <div className='page enter accounts-page'>
@@ -364,8 +391,37 @@ function Accounts ({ notify, onChanged }) {
         </header>
         {accounts.length
           ? (
-            <div className='account-grid'>
-              {accounts.map(account => (
+            <div className='account-platform-groups'>
+              {accountGroups.map(([platformKey, platformAccounts]) => {
+                const platformConfig = ACCOUNT_PLATFORMS[platformKey] || {
+                  label: platformKey,
+                  mark: '?',
+                  icon: Monitor
+                }
+                const PlatformIcon = platformConfig.icon
+                const validCount = platformAccounts.filter(account => account.status === 'valid').length
+                return (
+                  <section
+                    key={platformKey}
+                    className={'account-platform-group ' + platformKey}
+                  >
+                    <header className='account-platform-header'>
+                      <div className='account-platform-identity'>
+                        <span className='account-platform-icon' aria-hidden='true'>
+                          <PlatformIcon size={21} strokeWidth={1.9} />
+                        </span>
+                        <div>
+                          <h4>{platformConfig.label}</h4>
+                          <small>{platformAccounts.length} 个账号集中管理</small>
+                        </div>
+                      </div>
+                      <div className='account-platform-summary'>
+                        <span><b>{validCount}</b> 可用</span>
+                        <span><b>{platformAccounts.length - validCount}</b> 待处理</span>
+                      </div>
+                    </header>
+                    <div className='account-grid'>
+                      {platformAccounts.map(account => (
                 <article
                   key={account.id}
                   className={'account-card ' + account.platform}
@@ -513,7 +569,11 @@ function Accounts ({ notify, onChanged }) {
                   </footer>
                 </article>
 
-              ))}
+                      ))}
+                    </div>
+                  </section>
+                )
+              })}
             </div>
             )
           : (

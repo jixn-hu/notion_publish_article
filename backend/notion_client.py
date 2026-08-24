@@ -1,5 +1,8 @@
+import json
 import logging
+import re
 import time
+from urllib.parse import unquote
 
 import requests
 
@@ -10,6 +13,10 @@ logger = logging.getLogger("mozhou.notion")
 
 NETWORK_ATTEMPTS = 3
 NETWORK_RETRY_DELAYS = (1, 2)
+MARKDOWN_ATTACHMENT_SOURCE = re.compile(
+    r"file://(?P<payload>%7B[^\s]*?%7D%7D)",
+    re.IGNORECASE,
+)
 
 
 class NotionClient:
@@ -217,13 +224,48 @@ class NotionClient:
         if data.get("truncated"):
             count = len(data.get("unknown_block_ids", []))
             raise RuntimeError(f"页面内容不完整，仍有 {count} 个 Block 未加载")
-        markdown = normalize_notion_markdown(data["markdown"])
+        markdown = self.resolve_markdown_attachments(data["markdown"])
+        markdown = normalize_notion_markdown(markdown)
         logger.debug(
             "Notion Markdown 读取完成 page_id=%s chars=%s",
             page_id,
             len(markdown),
         )
         return markdown
+
+    def resolve_markdown_attachments(self, markdown):
+        source = str(markdown or "")
+        matches = list(MARKDOWN_ATTACHMENT_SOURCE.finditer(source))
+        if not matches:
+            return source
+
+        resolved = {}
+        for match in matches:
+            reference = match.group(0)
+            if reference in resolved:
+                continue
+            try:
+                payload = json.loads(unquote(match.group("payload")))
+                permission = payload.get("permissionRecord") or {}
+                if permission.get("table") != "block" or not permission.get("id"):
+                    raise ValueError("附件缺少 block 权限记录")
+                block_id = permission["id"]
+                block = self._request("GET", f"/blocks/{block_id}")
+                block_type = block.get("type")
+                content = block.get(block_type, {}) if block_type else {}
+                file_type = content.get("type")
+                file_data = content.get(file_type, {}) if file_type else {}
+                url = str(file_data.get("url") or "").strip()
+                if not url.startswith(("https://", "http://")):
+                    raise ValueError("附件 Block 没有可下载地址")
+                resolved[reference] = url
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                raise RuntimeError("Notion 页面包含无法解析的内部附件") from exc
+
+        for reference, url in resolved.items():
+            source = source.replace(reference, url)
+        logger.info("Notion 内部附件已解析 count=%s", len(resolved))
+        return source
 
     def update_status(
         self,

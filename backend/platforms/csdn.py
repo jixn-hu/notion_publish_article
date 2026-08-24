@@ -354,9 +354,32 @@ def _local_image_path(source):
     return None
 
 
-def _prepare_editor_html(page, markdown_text):
+def _prepare_editor_html(page, markdown_text, cover_url=""):
     html = _html(markdown_text)
     final_document = BeautifulSoup(html, "html.parser")
+    cover_value = str(cover_url or "").strip()
+    cover_path = _local_image_path(cover_value)
+    if cover_value and cover_path is None:
+        if _is_remote_image(cover_value):
+            raise ValueError("CSDN 封面必须先下载到本地后再发布")
+        raise ValueError("CSDN 封面文件不存在或格式不支持")
+    if cover_path and cover_path.stat().st_size > CSDN_MAX_IMAGE_BYTES:
+        raise ValueError(f"CSDN 封面不能超过 5MB: {cover_path.name}")
+
+    existing_paths = {
+        _local_image_path(image.get("src"))
+        for image in final_document.find_all("img")
+    }
+    if cover_path and cover_path not in existing_paths:
+        cover_image = final_document.new_tag(
+            "img",
+            src=str(cover_path),
+            alt="文章封面",
+        )
+        cover_paragraph = final_document.new_tag("p")
+        cover_paragraph.append(cover_image)
+        final_document.insert(0, cover_paragraph)
+
     local_images = []
     for image in final_document.find_all("img"):
         source = str(image.get("src") or "").strip()
@@ -371,7 +394,7 @@ def _prepare_editor_html(page, markdown_text):
         _set_editor_html(page, html)
         return html
 
-    staging_document = BeautifulSoup(html, "html.parser")
+    staging_document = BeautifulSoup(str(final_document), "html.parser")
     for image in staging_document.find_all("img"):
         if _local_image_path(image.get("src")):
             image.decompose()
@@ -588,7 +611,11 @@ class CsdnPublisher(PlatformPublisher):
             _close_recent_draft_prompt(page)
             _close_ai_assistant(page)
             replace_text(page, title_input, title)
-            _prepare_editor_html(page, article.get("content_md", ""))
+            _prepare_editor_html(
+                page,
+                article.get("content_md", ""),
+                article.get("cover_url", ""),
+            )
             if action == "draft":
                 submit = page.get_by_role(
                     "button", name="保存草稿", exact=True
