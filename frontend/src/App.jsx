@@ -3,8 +3,12 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  CircleCheck,
+  CircleX,
+  Clock3,
   HardDriveDownload,
   Image as ImageIcon,
+  LoaderCircle,
   Plus,
   Send,
   Sparkles,
@@ -17,6 +21,7 @@ import { api, mediaPreviewUrl } from './api'
 import Accounts from './Accounts'
 import Automation from './Automation'
 import About from './About'
+import ApiAccess from './ApiAccess'
 import ProxyDirectory from './Proxies'
 import Materials, { MaterialPicker } from './Materials'
 import News, { NewsPicker } from './News'
@@ -37,7 +42,8 @@ const NAV_ITEMS = [
   { key: 'accounts', label: '账号管理', mark: '05' },
   { key: 'settings', label: '设置', mark: '06' },
   { key: 'automation', label: '自动化', mark: '07' },
-  { key: 'about', label: '关于', mark: '08' }
+  { key: 'api', label: 'API 接入', mark: '08' },
+  { key: 'about', label: '关于', mark: '09' }
 ]
 const STATUS_LABELS = {
   ready: '待发布',
@@ -63,7 +69,7 @@ const BROWSER_PLATFORM_KEYS = ['wechat', 'xiaohongshu', 'douyin', 'channels', 'b
 
 const CONTENT_TYPE_LABELS = {
   article: '文章',
-  image: '图文',
+  image: '小绿书',
   video: '视频'
 }
 
@@ -73,13 +79,31 @@ const imageGenerationMessage = article => {
   const generation = article?.ai_result?.image_generation
   if (!generation) return '文稿已保存'
   const progress = `${generation.completed || 0} / ${generation.total || 0}`
-  if (ACTIVE_IMAGE_GENERATION.has(generation.status)) {
-    return `文稿已保存，正在生成图片 ${progress}`
+  const current = Number.isInteger(generation.current_index)
+    ? generation.current_index + 1
+    : null
+  if (generation.status === 'queued') {
+    return current
+      ? `第 ${current} 张图片已进入队列 · 已处理 ${progress}`
+      : `图片任务已进入队列 · 已处理 ${progress}`
+  }
+  if (generation.status === 'running') {
+    return current
+      ? `正在生成第 ${current} / ${generation.total || 0} 张 · 已处理 ${generation.completed || 0} 张`
+      : `正在准备图片生成 · 已处理 ${progress}`
   }
   if (generation.status === 'completed') {
     return `文稿与图片已保存，共 ${generation.succeeded || 0} 张`
   }
   return `文稿已保存，图片成功 ${generation.succeeded || 0} 张、失败 ${generation.failed || 0} 张，可打开稿件重试`
+}
+
+const imageElapsedText = startedAt => {
+  const started = Date.parse(startedAt || '')
+  if (!Number.isFinite(started)) return ''
+  const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000))
+  if (seconds < 60) return ` · 已等待 ${seconds} 秒`
+  return ` · 已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
 }
 
 async function waitForArticleImages (article, onProgress) {
@@ -290,7 +314,7 @@ function App () {
             <span className='eyebrow'>PUBLISHING OPERATIONS</span>
             <h1>{NAV_ITEMS.find(item => item.key === view)?.label}</h1>
           </div>
-          {view !== 'about' && (
+          {view !== 'about' && view !== 'api' && (
             <div className='topbar-actions'>
               <button
                 className='button ghost'
@@ -370,6 +394,7 @@ function App () {
             }}
           />
         )}
+        {view === 'api' && <ApiAccess notify={notify} />}
         {view === 'about' && <About version={APP_VERSION} />}
       </main>
 
@@ -525,6 +550,29 @@ function Articles ({ articles, accounts, platforms, automationTargets, busyKeys,
   const publishingBusy = busyKeys.some(key => (
     key === 'auto' || key.startsWith('publish-') || key.startsWith('retry-')
   ))
+  const imageGenerationActive = articles.some(article => ACTIVE_IMAGE_GENERATION.has(
+    article.ai_result?.image_generation?.status
+  ))
+
+  useEffect(() => {
+    if (!imageGenerationActive) return undefined
+    let stopped = false
+    let timer = null
+    const poll = async () => {
+      try {
+        await reload(status, query)
+      } catch (_) {
+        // A backend restart is expected to make one polling request fail.
+      } finally {
+        if (!stopped) timer = window.setTimeout(poll, 1800)
+      }
+    }
+    timer = window.setTimeout(poll, 1000)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [imageGenerationActive, status, query])
   const platformSupports = (key, contentType) => {
     const supportedTypes = platforms.find(item => item.key === key)?.content_types
     return !Array.isArray(supportedTypes) || supportedTypes.includes(contentType)
@@ -600,7 +648,7 @@ function Articles ({ articles, accounts, platforms, automationTargets, busyKeys,
         {[
           ['all', '全部类型'],
           ['article', '文章'],
-          ['image', '图文'],
+          ['image', '小绿书'],
           ['video', '视频']
         ].map(([key, label]) => (
           <button
@@ -652,7 +700,12 @@ function Articles ({ articles, accounts, platforms, automationTargets, busyKeys,
                 <button onClick={() => setEditing(article)}>编辑</button>
                 <button
                   className={article.ai_enriched_at ? 'ai-link done' : 'ai-link'}
-                  disabled={isBusy(`ai-${article.id}`)}
+                  disabled={isBusy(`ai-${article.id}`) || ACTIVE_IMAGE_GENERATION.has(
+                    article.ai_result?.image_generation?.status
+                  )}
+                  title={ACTIVE_IMAGE_GENERATION.has(article.ai_result?.image_generation?.status)
+                    ? '图片生成完成后才能进行 AI 加工'
+                    : undefined}
                   onClick={() => runAction(
                     `ai-${article.id}`,
                     () => api.enrichArticle(article.id),
@@ -692,7 +745,7 @@ function Articles ({ articles, accounts, platforms, automationTargets, busyKeys,
             const started = startBackgroundTask({
               key: `generate-article-${Date.now()}`,
               title: values.article_type === 'image'
-                ? `生成图文：${values.topic}`
+                ? `生成小绿书：${values.topic}`
                 : `生成文章：${values.topic}`,
               action: async updateProgress => {
                 const article = await api.generateArticle(values)
@@ -863,7 +916,7 @@ function AIArticleGenerator ({ onClose, onGenerate }) {
   }
 
   const isStoryboard = form.article_type === 'image' && storyboard
-  const statusTitle = '正在规划图文分镜'
+  const statusTitle = '正在规划小绿书分镜'
   const statusNote = '完成后可继续调整每一页的内容与版式'
 
   return (
@@ -883,7 +936,7 @@ function AIArticleGenerator ({ onClose, onGenerate }) {
           <div>
             <span className='eyebrow'>AI DRAFT STUDIO</span>
             <h2 id='ai-generator-title'>
-              {isStoryboard ? '编排图文分镜' : '生成新稿件'}
+              {isStoryboard ? '编排小绿书分镜' : '生成新稿件'}
             </h2>
           </div>
           {form.article_type === 'image' && (
@@ -924,7 +977,7 @@ function AIArticleGenerator ({ onClose, onGenerate }) {
                   aria-pressed={form.article_type === 'image'}
                   onClick={() => selectType('image')}
                 >
-                  <b>图文</b>
+                  <b>小绿书</b>
                   <span>可编辑分镜与统一视觉</span>
                 </button>
               </div>
@@ -1012,7 +1065,7 @@ function AIArticleGenerator ({ onClose, onGenerate }) {
                     onClick={() => set('image_mode', 'none')}
                   >
                     <b>不配图</b>
-                    <small>{form.article_type === 'image' ? '图文内容不可用' : '只生成正文'}</small>
+                    <small>{form.article_type === 'image' ? '小绿书内容不可用' : '只生成正文'}</small>
                   </button>
                 </div>
               </div>
@@ -1270,6 +1323,34 @@ function ArticleEditor ({ article, onClose, onSaved }) {
     (form.media_paths || []).some(path => /^https?:\/\//i.test(path))
   const changeArticleType = articleType => set('article_type', articleType)
 
+  useEffect(() => {
+    if (!article || !imageGenerationActive) return undefined
+    let stopped = false
+    let timer = null
+    const poll = async () => {
+      try {
+        const updated = await api.article(article.id)
+        if (stopped) return
+        setForm(current => ({
+          ...current,
+          content_md: updated.content_md,
+          cover_url: updated.cover_url,
+          media_paths: updated.media_paths,
+          ai_result: updated.ai_result
+        }))
+      } catch (_) {
+        // Keep the editor open while the backend restarts, then resume polling.
+      } finally {
+        if (!stopped) timer = window.setTimeout(poll, 1500)
+      }
+    }
+    timer = window.setTimeout(poll, 700)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [article?.id, imageGenerationActive])
+
   const save = async () => {
     setSaving(true)
     try {
@@ -1485,7 +1566,7 @@ function ArticleEditor ({ article, onClose, onSaved }) {
               <span>内容类型</span>
               <select value={form.article_type} onChange={e => changeArticleType(e.target.value)}>
                 <option value='article'>文章</option>
-                <option value='image'>图文（多图）</option>
+                <option value='image'>小绿书（多图）</option>
                 <option value='video'>视频</option>
               </select>
             </label>
@@ -1703,19 +1784,27 @@ function ArticleEditor ({ article, onClose, onSaved }) {
                     const generated = generatedImages[imageIndex] || {}
                     const imageStatus = generated.status ||
                       (generated.path ? 'completed' : 'pending')
+                    const canRetry = ['completed', 'failed'].includes(imageStatus) ||
+                      (!imageGenerationActive && imageStatus !== 'completed')
                     return (
                       <div className={`ai-image-status ${imageStatus}`} key={plan.position || imageIndex}>
-                        <span>{String(imageIndex + 1).padStart(2, '0')}</span>
+                        <span className='ai-image-status-marker' aria-hidden='true'>
+                          {imageStatus === 'completed' && <CircleCheck size={15} />}
+                          {imageStatus === 'failed' && <CircleX size={15} />}
+                          {imageStatus === 'running' && <LoaderCircle className='spin' size={15} />}
+                          {['pending', 'queued'].includes(imageStatus) && <Clock3 size={15} />}
+                        </span>
                         <div>
-                          <b>{plan.alt || `第 ${imageIndex + 1} 张图片`}</b>
+                          <b>{String(imageIndex + 1).padStart(2, '0')} · {plan.alt || `第 ${imageIndex + 1} 张图片`}</b>
                           <small>
                             {imageStatus === 'completed' && '生成成功'}
                             {imageStatus === 'failed' && (generated.error || '生成失败')}
-                            {imageStatus === 'running' && '正在生成'}
-                            {imageStatus === 'pending' && '等待生成'}
+                            {imageStatus === 'running' && `正在生成${imageElapsedText(generated.started_at)}`}
+                            {imageStatus === 'queued' && '已进入队列，马上开始'}
+                            {imageStatus === 'pending' && (imageGenerationActive ? '等待前面的图片生成' : '任务已中断，可单独重试')}
                           </small>
                         </div>
-                        {['completed', 'failed'].includes(imageStatus) && (
+                        {canRetry && (
                           <button
                             type='button'
                             className='regenerate'
@@ -1725,7 +1814,7 @@ function ArticleEditor ({ article, onClose, onSaved }) {
                             <WandSparkles size={13} />
                             {regeneratingImage === imageIndex
                               ? '生成中…'
-                              : imageStatus === 'failed' ? '重试' : '重新生成'}
+                              : imageStatus === 'completed' ? '重新生成' : '重试此图'}
                           </button>
                         )}
                       </div>
@@ -1762,7 +1851,8 @@ function ArticleEditor ({ article, onClose, onSaved }) {
               </div>
               <button
                 className='button paper'
-                disabled={enriching || !article}
+                disabled={enriching || !article || imageGenerationActive}
+                title={imageGenerationActive ? '图片生成完成后才能进行 AI 加工' : undefined}
                 onClick={enrich}
               >
                 {enriching ? '正在加工…' : form.ai_enriched_at ? '重新加工' : '开始 AI 加工'}
@@ -1931,7 +2021,7 @@ function Settings ({ data, platforms, notify, onSaved }) {
       <SettingsSection
         index='01'
         title='Notion 内容源'
-        description='只同步状态为“待同步”的文章和图文，成功后回写“已同步”。'
+        description='只同步状态为“待同步”的文章和小绿书（Notion 类型选“图文”），成功后回写“已同步”。'
         action={
           <div className='settings-actions'>
             <button
@@ -2135,7 +2225,7 @@ function Settings ({ data, platforms, notify, onSaved }) {
             placeholder='1024x1024'
           />
           <TextField
-            label='图文竖版尺寸'
+            label='小绿书竖版尺寸'
             value={form.ai_image_post_size}
             onChange={v => set('ai_image_post_size', v)}
             placeholder='1024x1536'
@@ -2170,7 +2260,7 @@ function Settings ({ data, platforms, notify, onSaved }) {
         />
         <Toggle
           label='缺少封面时自动生成'
-          note='同步文章或图文时，根据标题和正文生成封面；需要配置图片模型。'
+          note='同步文章或小绿书时，根据标题和正文生成封面；需要配置图片模型。'
           checked={form.ai_auto_generate_cover_after_sync}
           onChange={v => set('ai_auto_generate_cover_after_sync', v)}
         />

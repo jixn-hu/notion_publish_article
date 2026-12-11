@@ -33,6 +33,9 @@ from backend.settings import get_settings
 operation_lock = threading.RLock()
 enrichment_lock = threading.Lock()
 enriching_article_ids = set()
+image_generation_lock = threading.Lock()
+ACTIVE_IMAGE_GENERATION_STATUSES = {"queued", "running"}
+INTERRUPTED_IMAGE_ERROR = "任务因后端重启中断，请单独重试这张图片"
 logger = logging.getLogger("mozhou.services")
 
 
@@ -72,7 +75,7 @@ def _sync_cover_prompt(article, cover_brief=""):
     )
     visual_brief = str(cover_brief or "").strip()
     return f"""
-为以下中文文章创作一张微信公众号首条图文封面。
+为以下中文文章创作一张微信公众号首条文章封面。
 
 标题：{article['title']}
 封面文字由程序在生成后单独排版，图片模型只负责无字底图。
@@ -1419,7 +1422,7 @@ def resolve_requested_ai_image_count(values, article_type, default_word_count):
         )
     image_count = int(values.get("image_count", 1))
     if article_type == "image" and image_count < 1:
-        raise ValueError("图文至少需要生成 1 张图片")
+        raise ValueError("小绿书至少需要生成 1 张图片")
     return image_count
 
 def generate_ai_storyboard(values, settings=None):
@@ -1428,7 +1431,7 @@ def generate_ai_storyboard(values, settings=None):
         raise RuntimeError("AI 内容生成尚未启用")
     page_count = resolve_requested_ai_image_count(values, "image", 700)
     if page_count < 1 or page_count > 9:
-        raise ValueError("图文分镜页数必须在 1-9 之间")
+        raise ValueError("小绿书分镜页数必须在 1-9 之间")
     material_ids = values.get("material_ids") or []
     references = get_material_references(material_ids)
     news_ids = values.get("news_ids") or []
@@ -1445,7 +1448,7 @@ def generate_ai_storyboard(values, settings=None):
         "news_ids": [item["id"] for item in news_references],
     }
     logger.info(
-        "AI 图文分镜生成开始 topic=%r pages=%s model=%s",
+        "AI 小绿书分镜生成开始 topic=%r pages=%s model=%s",
         specification["topic"],
         page_count,
         settings["ai_model"] or "(未配置)",
@@ -1629,7 +1632,7 @@ def _image_generation_summary(items, status=None, current_index=None):
 
 
 def _normalized_generated_images(image_plan, generated_images):
-    items = list(generated_images or [])
+    items = [dict(item) for item in (generated_images or [])]
     while len(items) < len(image_plan):
         plan = image_plan[len(items)]
         items.append(
@@ -1640,7 +1643,65 @@ def _normalized_generated_images(image_plan, generated_images):
                 "error": "",
             }
         )
-    return items[:len(image_plan)]
+    normalized = []
+    for index, plan in enumerate(image_plan):
+        item = {**plan, **items[index]}
+        item.setdefault("path", "")
+        item["status"] = item.get("status") or (
+            "completed" if item.get("path") else "pending"
+        )
+        item.setdefault("error", "")
+        normalized.append(item)
+    return normalized
+
+
+def _fail_unfinished_images(generated_images, message):
+    failed_at = utc_now()
+    return [
+        {
+            **item,
+            "status": "failed",
+            "error": message,
+            "finished_at": failed_at,
+        }
+        if item.get("status") in {"pending", "queued", "running"}
+        else item
+        for item in generated_images
+    ]
+
+
+def recover_interrupted_image_generations():
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT id, ai_result_json FROM articles"
+        ).fetchall()
+
+    recovered = 0
+    for row in rows:
+        try:
+            ai_result = json.loads(row["ai_result_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        generation = ai_result.get("image_generation") or {}
+        if generation.get("status") not in ACTIVE_IMAGE_GENERATION_STATUSES:
+            continue
+        image_plan = list(ai_result.get("image_plan") or [])
+        generated_images = _normalized_generated_images(
+            image_plan,
+            ai_result.get("generated_images"),
+        )
+        generated_images = _fail_unfinished_images(
+            generated_images,
+            INTERRUPTED_IMAGE_ERROR,
+        )
+        ai_result["generated_images"] = generated_images
+        ai_result["image_generation"] = _image_generation_summary(generated_images)
+        update_article(row["id"], {"ai_result": ai_result})
+        recovered += 1
+
+    if recovered:
+        logger.warning("已恢复 %s 个因后端重启中断的图片任务", recovered)
+    return recovered
 
 
 def generate_ai_article_images(article_id, settings=None):
@@ -1678,6 +1739,11 @@ def generate_ai_article_images(article_id, settings=None):
                 "path": "",
                 "status": "running",
                 "error": "",
+                "started_at": utc_now(),
+                "finished_at": None,
+                "attempts": int(
+                    generated_images[image_index].get("attempts") or 0
+                ) + 1,
             }
             ai_result["generated_images"] = generated_images
             ai_result["image_generation"] = _image_generation_summary(
@@ -1693,6 +1759,9 @@ def generate_ai_article_images(article_id, settings=None):
                     **replacement,
                     "status": "completed",
                     "error": "",
+                    "started_at": generated_images[image_index].get("started_at"),
+                    "finished_at": utc_now(),
+                    "attempts": generated_images[image_index].get("attempts", 1),
                 }
             except Exception as exc:
                 logger.exception(
@@ -1705,6 +1774,9 @@ def generate_ai_article_images(article_id, settings=None):
                     "path": "",
                     "status": "failed",
                     "error": redact_text(exc),
+                    "started_at": generated_images[image_index].get("started_at"),
+                    "finished_at": utc_now(),
+                    "attempts": generated_images[image_index].get("attempts", 1),
                 }
 
             article = get_article(article_id, include_records=False)
@@ -1771,11 +1843,12 @@ def generate_ai_article_images(article_id, settings=None):
                 image_plan,
                 ai_result.get("generated_images"),
             )
-            ai_result["generated_images"] = generated_images
-            summary = _image_generation_summary(
+            generated_images = _fail_unfinished_images(
                 generated_images,
-                status="failed",
+                redact_text(exc),
             )
+            ai_result["generated_images"] = generated_images
+            summary = _image_generation_summary(generated_images)
             summary["errors"].append(
                 {"index": None, "message": redact_text(exc)}
             )
@@ -1787,6 +1860,44 @@ def generate_ai_article_images(article_id, settings=None):
                 article_id,
             )
         return get_article(article_id)
+
+
+def queue_ai_image_regeneration(article_id, image_index, settings=None):
+    settings = settings or get_settings()
+    if not settings["ai_enabled"]:
+        raise RuntimeError("AI 内容生成尚未启用")
+    with enrichment_lock:
+        if article_id in enriching_article_ids:
+            raise RuntimeError("该稿件正在进行 AI 加工，请等待当前任务完成")
+    with image_generation_lock:
+        article = get_article(article_id, include_records=False)
+        ai_result = dict(article.get("ai_result") or {})
+        image_plan = list(ai_result.get("image_plan") or [])
+        if image_index < 0 or image_index >= len(image_plan):
+            raise ValueError("图片序号超出可重绘范围")
+        generation = ai_result.get("image_generation") or {}
+        if generation.get("status") in ACTIVE_IMAGE_GENERATION_STATUSES:
+            raise RuntimeError("该稿件仍有图片正在生成，请等待当前任务完成")
+        generated_images = _normalized_generated_images(
+            image_plan,
+            ai_result.get("generated_images"),
+        )
+        current = generated_images[image_index]
+        generated_images[image_index] = {
+            **current,
+            "status": "queued",
+            "error": "",
+            "queued_at": utc_now(),
+            "started_at": None,
+            "finished_at": None,
+        }
+        ai_result["generated_images"] = generated_images
+        ai_result["image_generation"] = _image_generation_summary(
+            generated_images,
+            status="queued",
+            current_index=image_index,
+        )
+        return update_article(article_id, {"ai_result": ai_result})
 
 
 def regenerate_ai_image(article_id, image_index, settings=None):
@@ -1803,6 +1914,24 @@ def regenerate_ai_image(article_id, image_index, settings=None):
         raise ValueError("图片序号超出可重绘范围")
 
     old_path = generated_images[image_index].get("path") or ""
+    attempts = int(generated_images[image_index].get("attempts") or 0) + 1
+    started_at = utc_now()
+    generated_images[image_index] = {
+        **generated_images[image_index],
+        "status": "running",
+        "error": "",
+        "started_at": started_at,
+        "finished_at": None,
+        "attempts": attempts,
+    }
+    ai_result = dict(article.get("ai_result") or {})
+    ai_result["generated_images"] = generated_images
+    ai_result["image_generation"] = _image_generation_summary(
+        generated_images,
+        status="running",
+        current_index=image_index,
+    )
+    update_article(article_id, {"ai_result": ai_result})
     try:
         replacement = AIImageService(settings).generate_images(
             [image_plan[image_index]]
@@ -1813,6 +1942,9 @@ def regenerate_ai_image(article_id, image_index, settings=None):
             "path": old_path,
             "status": "failed",
             "error": redact_text(exc),
+            "started_at": started_at,
+            "finished_at": utc_now(),
+            "attempts": attempts,
         }
         ai_result = dict(article.get("ai_result") or {})
         ai_result["generated_images"] = generated_images
@@ -1826,6 +1958,9 @@ def regenerate_ai_image(article_id, image_index, settings=None):
         **replacement,
         "status": "completed",
         "error": "",
+        "started_at": started_at,
+        "finished_at": utc_now(),
+        "attempts": attempts,
     }
     generated_images[image_index] = replacement
     media_paths = [
@@ -1871,6 +2006,18 @@ def regenerate_ai_image(article_id, image_index, settings=None):
     return updated
 
 
+def regenerate_ai_image_background(article_id, image_index):
+    try:
+        return regenerate_ai_image(article_id, image_index)
+    except Exception:
+        logger.exception(
+            "AI 单图重试失败 article_id=%s image_index=%s",
+            article_id,
+            image_index,
+        )
+        return get_article(article_id)
+
+
 def enrich_article(article_id, settings=None):
     with enrichment_lock:
         if article_id in enriching_article_ids:
@@ -1888,6 +2035,10 @@ def _enrich_article(article_id, settings=None):
     if not settings["ai_enabled"]:
         raise RuntimeError("AI 内容加工尚未启用")
     article = get_article(article_id, include_records=False)
+    generation = article.get("ai_result", {}).get("image_generation") or {}
+    if generation.get("status") in ACTIVE_IMAGE_GENERATION_STATUSES:
+        raise RuntimeError("该稿件的图片仍在生成，请等待完成后再进行 AI 加工")
+    existing_ai_result = dict(article.get("ai_result") or {})
     initial_cover_url = article.get("cover_url") or ""
     started = time.perf_counter()
     logger.info(
@@ -1896,7 +2047,10 @@ def _enrich_article(article_id, settings=None):
         article["title"],
         settings["ai_model"] or "(未配置)",
     )
-    result = AIContentService(settings).enrich(article)
+    result = {
+        **existing_ai_result,
+        **AIContentService(settings).enrich(article),
+    }
     merged_tags = list(
         dict.fromkeys(result["tags"] + article["tags"])
     )[:5]

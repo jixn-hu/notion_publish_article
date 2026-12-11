@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import os
 import sqlite3
 import threading
 import tempfile
@@ -1020,6 +1021,7 @@ class BackendApiTests(unittest.TestCase):
                 "csdn",
             ],
         )
+
         self.assertTrue(all(item["implemented"] for item in platforms[:5]))
         self.assertTrue(platforms[5]["implemented"])
         self.assertEqual(
@@ -1033,6 +1035,14 @@ class BackendApiTests(unittest.TestCase):
                 "csdn": ["article"],
             },
         )
+
+    def test_integration_info_reports_enablement_without_disclosing_key(self):
+        for value, enabled in (("", False), ("private-integration-key", True)):
+            with patch.dict(os.environ, {"MOFLOW_API_KEY": value}):
+                response = self.client.get("/api/integration")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"enabled": enabled, "base_path": "/api/v1"})
+            self.assertNotIn("private-integration-key", response.text)
 
     def test_dashboard_sums_followers_across_accounts(self):
         wechat = self.client.post(
@@ -2367,6 +2377,95 @@ class BackendApiTests(unittest.TestCase):
         )
         self.assertNotIn("platforms", enriched["ai_result"])
 
+    def test_ai_enrichment_preserves_finished_image_task(self):
+        article = self.client.post(
+            "/api/articles",
+            json={"title": "保留图片计划", "content_md": "<!-- image:1 -->"},
+        ).json()
+        image_plan = [
+            {
+                "position": "image:1",
+                "alt": "失败图片",
+                "prompt": "原始图片提示词",
+                "purpose": "正文",
+            }
+        ]
+        self.client.patch(
+            f"/api/articles/{article['id']}",
+            json={
+                "ai_result": {
+                    "source": "generated",
+                    "image_plan": image_plan,
+                    "generated_images": [
+                        {
+                            **image_plan[0],
+                            "path": "",
+                            "status": "failed",
+                            "error": "生成超时",
+                        }
+                    ],
+                    "image_generation": {
+                        "status": "failed",
+                        "total": 1,
+                        "completed": 1,
+                        "succeeded": 0,
+                        "failed": 1,
+                        "current_index": None,
+                    },
+                }
+            },
+        )
+        self.client.put(
+            "/api/settings",
+            json={"values": {"ai_enabled": True}},
+        )
+        enrichment = {
+            "recommended_title": "加工后的标题建议",
+            "tags": ["保留状态"],
+            "summary": "加工后的摘要",
+            "editor_notes": "",
+        }
+
+        with patch(
+            "backend.services.AIContentService.enrich",
+            return_value=enrichment,
+        ):
+            response = self.client.post(f"/api/articles/{article['id']}/enrich")
+
+        self.assertEqual(response.status_code, 200)
+        ai_result = response.json()["ai_result"]
+        self.assertEqual(ai_result["source"], "generated")
+        self.assertEqual(ai_result["image_plan"], image_plan)
+        self.assertEqual(ai_result["generated_images"][0]["status"], "failed")
+        self.assertEqual(ai_result["recommended_title"], "加工后的标题建议")
+
+    def test_ai_enrichment_rejects_active_image_task(self):
+        article = self.client.post(
+            "/api/articles",
+            json={"title": "图片生成中", "content_md": "<!-- image:1 -->"},
+        ).json()
+        self.client.patch(
+            f"/api/articles/{article['id']}",
+            json={
+                "ai_result": {
+                    "image_plan": [{"prompt": "图片提示词"}],
+                    "generated_images": [{"status": "running", "path": ""}],
+                    "image_generation": {"status": "running", "total": 1},
+                }
+            },
+        )
+        self.client.put(
+            "/api/settings",
+            json={"values": {"ai_enabled": True}},
+        )
+
+        with patch("backend.services.AIContentService.enrich") as enrich:
+            response = self.client.post(f"/api/articles/{article['id']}/enrich")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("图片仍在生成", response.json()["detail"])
+        enrich.assert_not_called()
+
     def test_ai_enrichment_generates_local_cover_when_missing(self):
         article = self.client.post(
             "/api/articles",
@@ -3613,7 +3712,11 @@ class BackendApiTests(unittest.TestCase):
             )
 
         self.assertEqual(retried.status_code, 200)
-        completed = retried.json()
+        self.assertEqual(
+            retried.json()["ai_result"]["image_generation"]["status"],
+            "queued",
+        )
+        completed = self.client.get(f"/api/articles/{draft['id']}").json()
         self.assertEqual(
             completed["ai_result"]["image_generation"]["status"],
             "completed",
@@ -3623,6 +3726,118 @@ class BackendApiTests(unittest.TestCase):
             [str(cover.resolve()), str(detail.resolve())],
         )
         self.assertNotIn("<!-- image:", completed["content_md"])
+
+    def test_interrupted_image_tasks_become_individually_retryable(self):
+        from backend import services
+
+        article = self.client.post(
+            "/api/articles",
+            json={"title": "中断的图片任务", "content_md": "<!-- image:1 -->"},
+        ).json()
+        image_plan = [
+            {
+                "position": "image:1",
+                "alt": "待生成图片",
+                "prompt": "生成一张测试图片",
+                "purpose": "正文",
+            }
+        ]
+        self.client.patch(
+            f"/api/articles/{article['id']}",
+            json={
+                "ai_result": {
+                    "image_plan": image_plan,
+                    "generated_images": [
+                        {
+                            **image_plan[0],
+                            "path": "",
+                            "status": "running",
+                            "error": "",
+                        }
+                    ],
+                    "image_generation": {
+                        "status": "running",
+                        "total": 1,
+                        "completed": 0,
+                        "succeeded": 0,
+                        "failed": 0,
+                        "current_index": 0,
+                    },
+                }
+            },
+        )
+
+        self.assertEqual(services.recover_interrupted_image_generations(), 1)
+
+        recovered = self.client.get(f"/api/articles/{article['id']}").json()
+        generation = recovered["ai_result"]["image_generation"]
+        image = recovered["ai_result"]["generated_images"][0]
+        self.assertEqual(generation["status"], "failed")
+        self.assertEqual(generation["failed"], 1)
+        self.assertEqual(image["status"], "failed")
+        self.assertIn("后端重启中断", image["error"])
+
+    def test_failed_background_image_retry_persists_failure(self):
+        article = self.client.post(
+            "/api/articles",
+            json={"title": "单图失败重试", "content_md": "<!-- image:1 -->"},
+        ).json()
+        image_plan = [
+            {
+                "position": "image:1",
+                "alt": "失败图片",
+                "prompt": "生成一张测试图片",
+                "purpose": "正文",
+            }
+        ]
+        self.client.patch(
+            f"/api/articles/{article['id']}",
+            json={
+                "ai_result": {
+                    "image_plan": image_plan,
+                    "generated_images": [
+                        {
+                            **image_plan[0],
+                            "path": "",
+                            "status": "failed",
+                            "error": "首次失败",
+                        }
+                    ],
+                    "image_generation": {
+                        "status": "failed",
+                        "total": 1,
+                        "completed": 1,
+                        "succeeded": 0,
+                        "failed": 1,
+                        "current_index": None,
+                    },
+                }
+            },
+        )
+        self.client.put(
+            "/api/settings",
+            json={"values": {"ai_enabled": True}},
+        )
+
+        with patch(
+            "backend.services.AIImageService.generate_images",
+            side_effect=RuntimeError("图片服务超时"),
+        ):
+            response = self.client.post(
+                f"/api/articles/{article['id']}/images/0/regenerate"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["ai_result"]["generated_images"][0]["status"],
+            "queued",
+        )
+        failed = self.client.get(f"/api/articles/{article['id']}").json()
+        image = failed["ai_result"]["generated_images"][0]
+        self.assertEqual(image["status"], "failed")
+        self.assertIn("图片服务超时", image["error"])
+        self.assertEqual(image["attempts"], 1)
+
     def test_material_library_file_note_edit_and_bulk_download(self):
         image_response = self.client.post(
             "/api/materials/files",
@@ -3947,7 +4162,11 @@ class BackendApiTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        updated = response.json()
+        self.assertEqual(
+            response.json()["ai_result"]["image_generation"]["status"],
+            "queued",
+        )
+        updated = self.client.get(f"/api/articles/{article['id']}").json()
         self.assertEqual(updated["cover_url"], str(new_image.resolve()))
         self.assertEqual(updated["media_paths"], [str(new_image.resolve())])
         self.assertIn(new_image.resolve().as_posix(), updated["content_md"])

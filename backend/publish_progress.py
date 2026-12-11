@@ -103,8 +103,10 @@ class PublishProgressStore:
             if self._active_id == operation_id:
                 self._active_id = None
 
-    def snapshot(self):
+    def snapshot(self, operation_id=None):
         with self._lock:
+            if operation_id is not None:
+                return deepcopy(self._operations.get(operation_id))
             if self._active_id in self._operations:
                 operation = self._operations[self._active_id]
             elif self._operations:

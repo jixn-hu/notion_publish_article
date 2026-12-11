@@ -13,6 +13,7 @@ import backend.media as media
 
 
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
+IMAGE_GENERATION_TIMEOUT_SECONDS = 180
 WECHAT_COVER_SIZE = (900, 383)
 COVER_TEXT_MAX_WIDTH = 370
 COVER_TEXT_MAX_HEIGHT = 270
@@ -94,7 +95,7 @@ class AIImageService:
                 "n": 1,
                 "response_format": "b64_json",
             },
-            timeout=300,
+            timeout=(15, IMAGE_GENERATION_TIMEOUT_SECONDS),
         )
         self._raise(response)
         payload = response.json()

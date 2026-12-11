@@ -100,7 +100,7 @@ class WechatApiPublisher(PlatformPublisher):
             )
         else:
             if not article["cover_url"]:
-                raise ValueError("公众号图文需要封面图片")
+                raise ValueError("公众号文章需要封面图片")
             external_id = publisher.publish_markdown_article(
                 md_content=article["content_md"],
                 title=article["title"],

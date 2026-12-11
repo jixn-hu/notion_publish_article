@@ -4,7 +4,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
@@ -12,6 +12,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.logging_config import configure_logging
+from backend.api_models import ArticlePayload, ArticleUpdatePayload
+from backend.integration import get_integration_info, get_integration_key, set_integration_enabled
+from backend.public_api import router as public_api_router
+from backend.publish_tasks import PublishTaskWorker, recover_interrupted_publish_tasks
 
 
 from backend.ai_service import AIContentService
@@ -73,7 +77,9 @@ from backend.services import (
     localize_article_images,
     notion_client,
     publish_article,
-    regenerate_ai_image,
+    queue_ai_image_regeneration,
+    recover_interrupted_image_generations,
+    regenerate_ai_image_background,
     retry_article_platform,
     run_auto_publish,
     sync_from_notion,
@@ -90,6 +96,7 @@ from backend.settings import (
 configure_logging()
 logger = logging.getLogger("mozhou.api")
 scheduler = AutomationScheduler()
+publish_task_worker = PublishTaskWorker()
 
 
 @asynccontextmanager
@@ -97,9 +104,15 @@ async def lifespan(_app):
     init_db()
     get_settings()
     migrate_legacy_config()
+    recover_interrupted_image_generations()
+    recover_interrupted_publish_tasks()
     scheduler.start()
-    yield
-    await scheduler.stop()
+    publish_task_worker.start()
+    try:
+        yield
+    finally:
+        await publish_task_worker.stop()
+        await scheduler.stop()
 
 
 app = FastAPI(
@@ -147,22 +160,8 @@ class SettingsPayload(BaseModel):
     values: dict[str, Any]
 
 
-class ArticlePayload(BaseModel):
-    title: str
-    author: str = ""
-    article_type: str = "article"
-    content_md: str = ""
-    cover_url: str = ""
-    source_url: str = ""
-    tags: list[str] = Field(default_factory=list)
-    media_paths: list[str] = Field(default_factory=list)
-    content_status: str | None = None
-    publish_mode: str | None = None
-    target_platforms: list[str] = Field(default_factory=lambda: ["wechat"])
-    platform_actions: dict[str, str] = Field(
-        default_factory=lambda: {"wechat": "draft"}
-    )
-    platform_accounts: dict[str, int] = Field(default_factory=dict)
+class IntegrationPayload(BaseModel):
+    enabled: bool = Field(strict=True)
 
 
 class AIGeneratePayload(BaseModel):
@@ -212,24 +211,6 @@ class AssistantExecutePayload(BaseModel):
 class AssistantChatPayload(BaseModel):
     message: str = Field(min_length=2, max_length=4000)
     history: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
-
-
-class ArticleUpdatePayload(BaseModel):
-    title: str | None = None
-    author: str | None = None
-    article_type: str | None = None
-    content_md: str | None = None
-    cover_url: str | None = None
-    source_url: str | None = None
-    tags: list[str] | None = None
-    media_paths: list[str] | None = None
-    content_status: str | None = None
-    publish_mode: str | None = None
-    target_platforms: list[str] | None = None
-    platform_actions: dict[str, str] | None = None
-    platform_accounts: dict[str, int] | None = None
-    ai_result: dict[str, Any] | None = None
-    status: str | None = None
 
 
 class MaterialNotePayload(BaseModel):
@@ -323,6 +304,22 @@ def health():
 @app.get("/api/dashboard")
 def dashboard():
     return dashboard_summary()
+
+
+@app.get("/api/integration", tags=["本机工作台"])
+def integration_info():
+    return get_integration_info()
+
+
+@app.put("/api/integration", tags=["本机工作台"])
+def integration_put(payload: IntegrationPayload):
+    return api_call(set_integration_enabled, payload.enabled)
+
+
+@app.post("/api/integration/key", tags=["本机工作台"])
+def integration_key(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return api_call(get_integration_key)
 
 
 @app.get("/api/settings")
@@ -641,9 +638,21 @@ def article_patch(article_id: int, payload: ArticleUpdatePayload):
     return api_call(update_article, article_id, values)
 
 
-@app.post("/api/articles/{article_id}/images/{image_index}/regenerate")
-def article_image_regenerate(article_id: int, image_index: int):
-    return api_call(regenerate_ai_image, article_id, image_index)
+@app.post(
+    "/api/articles/{article_id}/images/{image_index}/regenerate",
+)
+def article_image_regenerate(
+    article_id: int,
+    image_index: int,
+    background_tasks: BackgroundTasks,
+):
+    article = api_call(queue_ai_image_regeneration, article_id, image_index)
+    background_tasks.add_task(
+        regenerate_ai_image_background,
+        article_id,
+        image_index,
+    )
+    return article
 
 @app.post("/api/articles/{article_id}/publish")
 def article_publish(article_id: int, payload: PublishPayload):
@@ -692,6 +701,9 @@ def automation_publish():
 @app.get("/api/publish-progress")
 def publish_progress_get():
     return {"operation": publish_progress.snapshot()}
+
+
+app.include_router(public_api_router)
 
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"

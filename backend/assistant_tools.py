@@ -39,7 +39,7 @@ ASSISTANT_TOOLS = [
                     "article_type": {
                         "type": "string",
                         "enum": ["article", "image", "video"],
-                        "description": "文章、图文或视频",
+                        "description": "article=文章、image=小绿书（多图配文）、video=视频",
                     },
                     "limit": {"type": "integer", "minimum": 1, "maximum": 20},
                 },
@@ -170,12 +170,12 @@ ASSISTANT_TOOLS = [
         "type": "function",
         "function": {
             "name": "create_article",
-            "description": "根据要求生成文章或图文稿件。只生成确认草稿，不会直接写入。",
+            "description": "根据要求生成文章或小绿书稿件。小绿书（多图配文）选 article_type=image，长文章选 article_type=article。只生成确认草稿，不会直接写入。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "instruction": {"type": "string", "description": "选题、观点和写作要求"},
-                    "article_type": {"type": "string", "enum": ["article", "image"]},
+                    "article_type": {"type": "string", "enum": ["article", "image"], "description": "article=长文章（可含正文配图）；image=小绿书（多图配文，旧称图文）。用户要求小绿书时必须选 image。"},
                     "author": {"type": "string"},
                     "audience": {"type": "string"},
                     "style": {"type": "string"},

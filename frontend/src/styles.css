@@ -3245,6 +3245,16 @@ select:focus-visible {
   color: #8b8b90;
 }
 
+.ai-image-status > .ai-image-status-marker {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  color: #8b8b90;
+  background: #fff;
+  border-radius: 50%;
+}
+
 .ai-image-status > div {
   min-width: 0;
 }
@@ -3273,8 +3283,33 @@ select:focus-visible {
   border-color: rgba(177, 58, 49, 0.22);
 }
 
+.ai-image-status.failed > .ai-image-status-marker {
+  color: #b13a31;
+}
+
 .ai-image-status.completed {
   background: #f1f6f2;
+}
+
+.ai-image-status.completed > .ai-image-status-marker {
+  color: #175f4a;
+}
+
+.ai-image-status.running {
+  background: #eef5fb;
+  border-color: rgba(0, 113, 227, 0.18);
+}
+
+.ai-image-status.running > .ai-image-status-marker {
+  color: #0071e3;
+}
+
+.ai-image-status .spin {
+  animation: ai-image-spin 0.9s linear infinite;
+}
+
+@keyframes ai-image-spin {
+  to { transform: rotate(360deg); }
 }
 
 .ai-image-status .regenerate {

@@ -28,7 +28,7 @@ const QUICK_PROMPTS = [
 
 const TYPE_LABELS = {
   article: '文章',
-  image: '图文',
+  image: '小绿书',
   video: '视频',
   wechat: '公众号',
   xiaohongshu: '小红书',

@@ -13,6 +13,8 @@ services:
       # 开发阶段保留详细日志；上线后可改为 INFO 或 WARNING。
       LOG_LEVEL: ${LOG_LEVEL:-DEBUG}
       LOG_FILE: /app/data/backend.log
+      # 也可在前端启用 API；前端保存的开关状态优先，兼容环境变量密钥。
+      MOFLOW_API_KEY: ${MOFLOW_API_KEY:-}
     ports:
       # 当前没有用户登录系统，默认只允许宿主机访问。
       - "127.0.0.1:${APP_PORT:-8000}:8000"

@@ -137,7 +137,7 @@ class AIContentService:
         image_count = int(specification.get("image_count") or 0)
         if article_type == "image":
             type_guidance = (
-                "生成适合图文平台的内容：开头有明确钩子，主体使用 3-6 个短段落"
+                "生成适合小绿书（多图配文）的内容：开头有明确钩子，主体使用 3-6 个短段落"
                 "或清单，表达自然，结尾有互动；不要写成冗长论文。"
             )
         else:
@@ -157,13 +157,13 @@ class AIContentService:
 - 正文中不要为封面放置占位符；其余正文配图从 <!-- image:2 --> 开始对应。
 """.strip()
             if article_type == "article" and image_count
-            else "图文内容的第 1 张图仍是整套竖版卡片的封面页，不套用公众号横向封面规则；每一页都在正文保留对应的 image:n 占位符。"
+            else "小绿书内容的第 1 张图仍是整套竖版卡片的封面页，不套用公众号横向封面规则；每一页都在正文保留对应的 image:n 占位符。"
         )
         prompt = f"""
 请围绕给定主题创作一篇可直接进入人工编辑流程的中文稿件。
 
 主题：{specification["topic"]}
-内容类型：{"图文" if article_type == "image" else "文章"}
+内容类型：{"小绿书" if article_type == "image" else "文章"}
 目标读者：{specification.get("audience") or "由你根据主题判断"}
 表达风格：{specification.get("style") or "自然、具体、克制"}
 目标字数：{specification["word_count"]} 字左右
@@ -180,7 +180,7 @@ class AIContentService:
 3. 不虚构具体数据、案例、经历或引用；资讯存在冲突或无法确认时，使用审慎表述。
 4. 避免模板化开头、空泛总结和连续堆砌形容词。
 5. Markdown 正文不要重复一级标题。
-6. 图片占位符必须遵循下方的文章封面规则或图文规则，不得把公众号封面重复插入正文。
+6. 图片占位符必须遵循下方的文章封面规则或小绿书规则，不得把公众号封面重复插入正文。
 7. image_plan 必须为每张图给出 position、alt、prompt、purpose。
    prompt 应描述主体、场景、构图、光线与视觉风格，避免要求模型生成文字。
 
@@ -346,9 +346,9 @@ Markdown 正文使用清晰的小标题和列表，不要重复一级标题。
         self.validate()
         page_count = int(specification.get("image_count") or 5)
         prompt = f"""
-请为中文图文帖子设计可直接出图、可脱离发布文案独立阅读的分镜脚本。
+请为中文小绿书帖子设计可直接出图、可脱离发布文案独立阅读的分镜脚本。
 
-这里的“图文”不是文章配图：读者主要通过逐页图片获取内容，图片必须承担完整的信息表达。
+这里的“小绿书”不是文章配图：读者主要通过逐页图片获取内容，图片必须承担完整的信息表达。
 
 主题：{specification["topic"]}
 目标读者：{specification.get("audience") or "由你根据主题判断"}
@@ -399,7 +399,7 @@ Markdown 正文使用清晰的小标题和列表，不要重复一级标题。
                 "model": self.model,
                 "temperature": 0.75,
                 "messages": [
-                    {"role": "system", "content": "你是中文图文内容总监，只输出合法 JSON。"},
+                    {"role": "system", "content": "你是中文小绿书内容总监，只输出合法 JSON。"},
                     {"role": "user", "content": prompt},
                 ],
             },
@@ -419,7 +419,7 @@ Markdown 正文使用清晰的小标题和列表，不要重复一级标题。
     @staticmethod
     def validate_image_storyboard(result, expected_pages=None):
         if not isinstance(result, dict):
-            raise ValueError("图文分镜必须是 JSON 对象")
+            raise ValueError("小绿书分镜必须是 JSON 对象")
 
         def clean(value, limit):
             return str(value or "").strip()[:limit]
@@ -427,15 +427,15 @@ Markdown 正文使用清晰的小标题和列表，不要重复一级标题。
         title = clean(result.get("title"), 120)
         caption_md = clean(result.get("caption_md"), 5000)
         if not title or not caption_md:
-            raise ValueError("图文分镜缺少标题或发布文案")
+            raise ValueError("小绿书分镜缺少标题或发布文案")
 
         raw_pages = result.get("pages")
         if not isinstance(raw_pages, list) or not raw_pages:
-            raise ValueError("图文分镜至少需要 1 页")
+            raise ValueError("小绿书分镜至少需要 1 页")
         if expected_pages is not None and len(raw_pages) != int(expected_pages):
-            raise ValueError(f"图文分镜必须包含 {int(expected_pages)} 页")
+            raise ValueError(f"小绿书分镜必须包含 {int(expected_pages)} 页")
         if len(raw_pages) > 9:
-            raise ValueError("图文分镜不能超过 9 页")
+            raise ValueError("小绿书分镜不能超过 9 页")
 
         pages = []
         for index, raw_page in enumerate(raw_pages):
@@ -502,7 +502,7 @@ Markdown 正文使用清晰的小标题和列表，不要重复一级标题。
             prompt = f"""
 生成一张高质量中文信息卡片页面，竖版 3:4，画面铺满，不要白边和手机边框。
 
-这是一组以图片为主要阅读载体的图文内容，不是给文章配一张装饰插图。页面必须先把信息讲清楚，再考虑视觉美感。
+这是一组以图片为主要阅读载体的小绿书内容，不是给文章配一张装饰插图。页面必须先把信息讲清楚，再考虑视觉美感。
 
 当前页面：P{page['index'] + 1} / {len(storyboard['pages'])}，{page['role']}
 必须逐字、完整、清晰呈现的中文主标题：{page['headline']}

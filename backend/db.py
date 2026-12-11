@@ -38,6 +38,13 @@ def init_db():
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS api_integration (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL,
+                api_key_encrypted TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS articles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 source_key TEXT,
@@ -65,6 +72,26 @@ def init_db():
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS publish_tasks (
+                id TEXT PRIMARY KEY,
+                article_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                request_json TEXT NOT NULL,
+                idempotency_key TEXT UNIQUE,
+                operation_id TEXT,
+                result_json TEXT,
+                progress_json TEXT,
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                FOREIGN KEY(article_id) REFERENCES articles(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_publish_tasks_status
+                ON publish_tasks(status, created_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_publish_tasks_active_article
+                ON publish_tasks(article_id) WHERE status IN ('queued', 'running');
 
             CREATE TABLE IF NOT EXISTS publish_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

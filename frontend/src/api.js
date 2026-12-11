@@ -22,6 +22,12 @@ function publishingRequest (path, options) {
 
 export const api = {
   health: () => request('/health'),
+  integration: () => request('/integration'),
+  integrationKey: () => request('/integration/key', { method: 'POST' }),
+  setIntegrationEnabled: enabled => request('/integration', {
+    method: 'PUT',
+    body: JSON.stringify({ enabled })
+  }),
   dashboard: () => request('/dashboard'),
   articles: (status = 'all', q = '', articleType = 'all') => {
     const params = new URLSearchParams()
